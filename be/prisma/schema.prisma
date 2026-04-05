@@ -1,0 +1,339 @@
+generator client {
+    provider = "prisma-client"
+    output   = "../generated/prisma"
+}
+
+datasource db {
+    provider = "postgresql"
+}
+
+// ─────────────────────────────────────────
+// 1. ระบบจัดการข้อมูลพื้นฐาน
+// ─────────────────────────────────────────
+
+model User {
+    id          String     @id @default(uuid())
+    username    String     @unique
+    password    String
+    email       String     @unique
+    phonenumber String
+    role        UserRole   @default(BUYER)
+
+    // KYC
+    kycStatus   KycStatus  @default(PENDING)
+    nationalId  String?    // เลขบัตรประชาชน
+    kycImageUrl String?    // รูปบัตรประชาชน
+
+    addresses   Address[]
+    wallet      Wallet?
+    bids        Bid[]
+    auctions    Auction[]        // auction ที่ผู้ใช้เปิด (seller)
+    products    ProductAuction[] @relation("ProductSeller") // สินค้าที่ส่งมาฝากประมูล
+    orders      Order[]
+    tickets     Ticket[]
+    notifications Notification[]
+
+    createdAt   DateTime   @default(now())
+    updatedAt   DateTime   @updatedAt
+}
+
+enum UserRole {
+    BUYER
+    SELLER
+    ADMIN
+}
+
+enum KycStatus {
+    PENDING
+    APPROVED
+    REJECTED
+}
+
+model Address {
+    id          String   @id @default(uuid())
+    houseNumber String
+    village     String?
+    alley       String?
+    road        String?
+    subDistrict String
+    district    String
+    province    String
+    postalCode  String
+    country     String   @default("Thailand")
+    latitude    Float?
+    longitude   Float?
+
+    userId      String
+    user        User     @relation(fields: [userId], references: [id])
+
+    orders      Order[]
+
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+}
+
+model Category {
+    id       String           @id @default(uuid())
+    name     String           @unique
+    products ProductAuction[]
+}
+
+model ProductAuction {
+    id            String           @id @default(uuid())
+    productName   String
+    description   String?
+    condition     String?          // มือ1, มือ2
+    weightKg      Float            // น้ำหนัก (สำหรับคำนวณค่าส่ง)
+
+    categoryId    String
+    category      Category         @relation(fields: [categoryId], references: [id])
+
+    // Seller submission
+    sellerId         String?
+    seller           User?          @relation("ProductSeller", fields: [sellerId], references: [id])
+    submissionStatus SubmissionStatus @default(DRAFT)
+    submissionNote   String?        // หมายเหตุจาก seller ตอนส่งสินค้า
+    trackingNumber   String?        // เลขพัสดุที่ส่งมาให้เรา
+    adminNote        String?        // หมายเหตุจาก admin
+
+    images        CdnProduct[]
+    auctions      Auction[]
+}
+
+enum SubmissionStatus {
+    DRAFT          // สร้างแล้ว ยังไม่ส่ง
+    PENDING_REVIEW // ส่งสินค้ามาแล้ว รอแอดมินตรวจสอบ
+    APPROVED       // แอดมินอนุมัติ (ลงประมูลได้)
+    REJECTED       // แอดมินปฏิเสธ
+}
+
+model CdnProduct {
+    id        String         @id @default(uuid())
+    imageUrl  String
+    productId String
+    product   ProductAuction @relation(fields: [productId], references: [id])
+}
+
+model ShippingCarrier {
+    id       String            @id @default(uuid())
+    name     String            @unique  // ไปรษณีย์ไทย, Kerry, Flash
+    logoUrl  String?
+    rates    ShippingRate[]
+    orders   Order[]
+}
+
+// ค่าส่งตามน้ำหนัก
+model ShippingRate {
+    id         String          @id @default(uuid())
+    minWeightKg Float          // น้ำหนักขั้นต่ำ (kg)
+    maxWeightKg Float          // น้ำหนักสูงสุด (kg)
+    price       Int            // ราคา (บาท)
+
+    carrierId   String
+    carrier     ShippingCarrier @relation(fields: [carrierId], references: [id])
+}
+
+// อัตราค่า Commission
+model CommissionRate {
+    id         String   @id @default(uuid())
+    percentage Float    // เช่น 5.0 = 5%
+    effectiveFrom DateTime @default(now())
+    isActive   Boolean  @default(true)
+}
+
+// ─────────────────────────────────────────
+// 2. ระบบกระเป๋าเงิน
+// ─────────────────────────────────────────
+
+model Wallet {
+    id        String            @id @default(uuid())
+    balance   Int               @default(0) // หน่วย: สตางค์ หรือ บาท
+
+    userId    String            @unique
+    user      User              @relation(fields: [userId], references: [id])
+
+    transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+    id          String          @id @default(uuid())
+    type        TransactionType
+    amount      Int
+    balanceAfter Int            // ยอดคงเหลือหลังทำรายการ
+    status      TransactionStatus @default(PENDING)
+    note        String?
+
+    // สำหรับ DEPOSIT — แนบหลักฐาน
+    slipUrl     String?
+    approvedBy  String?         // adminId ที่อนุมัติ
+    approvedAt  DateTime?
+
+    walletId    String
+    wallet      Wallet          @relation(fields: [walletId], references: [id])
+
+    createdAt   DateTime        @default(now())
+}
+
+enum TransactionType {
+    DEPOSIT       // เติมเงิน
+    WITHDRAWAL    // ถอนเงิน
+    BID_HOLD      // อายัดเงินประกันตอนประมูล
+    BID_REFUND    // คืนเงินประกันกรณีแพ้
+    PAYMENT       // ตัดเงินกรณีชนะประมูล
+    COMMISSION    // ค่าธรรมเนียม
+}
+
+enum TransactionStatus {
+    PENDING
+    APPROVED
+    REJECTED
+}
+
+// ─────────────────────────────────────────
+// 3. ระบบประมูล
+// ─────────────────────────────────────────
+
+model Auction {
+    id            String        @id @default(uuid())
+    startPrice    Int
+    currentPrice  Int
+    minBidStep    Int           @default(100)
+    startTime     DateTime
+    endTime       DateTime
+    status        AuctionStatus @default(PENDING)
+
+    productId     String
+    product       ProductAuction @relation(fields: [productId], references: [id])
+
+    sellerId      String
+    seller        User          @relation(fields: [sellerId], references: [id])
+
+    bids          Bid[]
+    order         Order?
+
+    createdAt     DateTime      @default(now())
+    updatedAt     DateTime      @updatedAt
+}
+
+enum AuctionStatus {
+    PENDING    // รอเริ่ม
+    ACTIVE     // กำลังประมูล
+    ENDED      // จบแล้ว
+    CANCELLED  // ยกเลิก
+}
+
+model Bid {
+    id        String   @id @default(uuid())
+    amount    Int
+    isAutoBid Boolean  @default(false) // Auto-Bid
+    maxAmount Int?     // วงเงินสูงสุดสำหรับ Auto-Bid
+
+    auctionId String
+    auction   Auction  @relation(fields: [auctionId], references: [id])
+
+    bidderId  String
+    bidder    User     @relation(fields: [bidderId], references: [id])
+
+    createdAt DateTime @default(now())
+}
+
+// ─────────────────────────────────────────
+// 4. คำสั่งซื้อและขนส่ง
+// ─────────────────────────────────────────
+
+model Order {
+    id              String      @id @default(uuid())
+    productPrice    Int         // ราคาสินค้า (ราคาที่ชนะประมูล)
+    commissionFee   Int         // ค่าธรรมเนียม
+    shippingFee     Int         // ค่าขนส่ง
+    totalAmount     Int         // รวมทั้งหมด
+    status          OrderStatus @default(PENDING)
+
+    trackingNumber  String?
+    trackingUrl     String?
+
+    auctionId       String      @unique
+    auction         Auction     @relation(fields: [auctionId], references: [id])
+
+    buyerId         String
+    buyer           User        @relation(fields: [buyerId], references: [id])
+
+    shippingAddressId String?
+    shippingAddress Address?    @relation(fields: [shippingAddressId], references: [id])
+
+    carrierId       String?
+    carrier         ShippingCarrier? @relation(fields: [carrierId], references: [id])
+
+    tickets         Ticket[]
+    claims          Claim[]
+
+    createdAt       DateTime    @default(now())
+    updatedAt       DateTime    @updatedAt
+}
+
+enum OrderStatus {
+    PENDING       // รอยืนยัน
+    CONFIRMED     // ยืนยันแล้ว
+    SHIPPED       // กำลังจัดส่ง
+    DELIVERED     // จัดส่งสำเร็จ
+    CANCELLED     // ยกเลิก
+}
+
+// Ticket — แจ้งปัญหา
+model Ticket {
+    id        String       @id @default(uuid())
+    subject   String
+    message   String
+    status    TicketStatus @default(OPEN)
+
+    orderId   String?
+    order     Order?       @relation(fields: [orderId], references: [id])
+
+    userId    String
+    user      User         @relation(fields: [userId], references: [id])
+
+    createdAt DateTime     @default(now())
+    updatedAt DateTime     @updatedAt
+}
+
+enum TicketStatus {
+    OPEN
+    IN_PROGRESS
+    CLOSED
+}
+
+// Claim — เคลมสินค้าเสียหาย
+model Claim {
+    id          String      @id @default(uuid())
+    description String
+    evidenceUrl String?     // รูปหลักฐาน
+    status      ClaimStatus @default(PENDING)
+
+    orderId     String
+    order       Order       @relation(fields: [orderId], references: [id])
+
+    createdAt   DateTime    @default(now())
+    updatedAt   DateTime    @updatedAt
+}
+
+enum ClaimStatus {
+    PENDING
+    APPROVED
+    REJECTED
+}
+
+// ─────────────────────────────────────────
+// Notification (ใช้ร่วมทุกระบบ)
+// ─────────────────────────────────────────
+
+model Notification {
+    id        String   @id @default(uuid())
+    message   String
+    isRead    Boolean  @default(false)
+    type      String   // OUTBID, AUCTION_WIN, DEPOSIT_APPROVED, ORDER_SHIPPED ฯลฯ
+
+    userId    String
+    user      User     @relation(fields: [userId], references: [id])
+
+    createdAt DateTime @default(now())
+}
